@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Admin = require('../models/Admin');
+const { sessionProblem } = require('../utils/userSession');
 
 const flexibleAuth = async (req, res, next) => {
   try {
@@ -35,7 +36,9 @@ const flexibleAuth = async (req, res, next) => {
       if (!user) {
         return res.status(401).json({ message: 'Token is valid, but user not found' });
       }
-      
+      const problem = sessionProblem(user, decoded);
+      if (problem) return res.status(problem.status).json(problem.body);
+
       // Add user to request object
       req.user = user;
       req.userId = user._id;

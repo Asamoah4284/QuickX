@@ -224,7 +224,24 @@ const userSchema = new mongoose.Schema({
     verificationCodeExpires: {
         type: Date,
         default: null
-    }
+    },
+    /** The current one-time code, hashed. See services/otpService.js. */
+    otp: {
+        hash: String,
+        purpose: { type: String, enum: ['verify', 'login', 'reset'] },
+        expiresAt: Date,
+        attempts: { type: Number, default: 0 },
+        sentAt: Date,
+        windowStart: Date,
+        sendsInWindow: { type: Number, default: 0 },
+    },
+    /** Name and email typed during phone sign-up, applied only once the code is entered. */
+    pendingProfile: {
+        fullName: String,
+        email: String,
+    },
+    /** Tokens issued before this are refused (a password reset signs out other devices). */
+    passwordChangedAt: Date,
 }, {
     timestamps: true
 });

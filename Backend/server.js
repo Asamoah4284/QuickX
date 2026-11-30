@@ -190,6 +190,18 @@ db.once('open', async () => {
         console.error('free community step:', e.message);
     }
     try {
+        // The mentor's own account must never be locked behind a sign-up code.
+        const ownerId = await require('./services/ownerService').getOwnerId();
+        if (ownerId) await require('./models/User').updateOne({ _id: ownerId, isVerified: { $ne: true } }, { $set: { isVerified: true } });
+    } catch (e) {
+        console.error('owner verified flag:', e.message);
+    }
+    if (!process.env.MOOLRE_API_KEY) {
+        console.warn(process.env.NODE_ENV === 'development'
+            ? 'MOOLRE_API_KEY is not set: sign-in codes are printed here instead of texted.'
+            : 'MOOLRE_API_KEY is not set: sign-in codes can only go by email. Set it to send texts.');
+    }
+    try {
         const added = await require('./scripts/seedEvents').seedSampleEventsOnce();
         if (added > 0) console.log(`Added ${added} sample past events. Edit or delete them in Admin > Events.`);
     } catch (e) {
@@ -281,14 +293,9 @@ app.get('/s3VideoUrl', flexibleAuth, s3UrlLimiter, async (req, res) => {
 // Public display settings: which currency prices are shown in, and the USD to GHS rate.
 app.get('/api/platform/settings', async (req, res) => {
     try {
-        const PlatformSetting = require('./models/PlatformSetting');
-        const settings = await PlatformSetting.findOne().sort({ createdAt: -1 }).lean();
-        res.json({
-            defaultCurrency: settings?.defaultCurrency || 'GHS',
-            exchangeRateUsdToGhs: Number(settings?.exchangeRateUsdToGhs) || 15.5,
-        });
+        res.json(await require('./services/platformSettings').getPublicSettings());
     } catch {
-        res.json({ defaultCurrency: 'GHS', exchangeRateUsdToGhs: 15.5 });
+        res.json(require('./services/platformSettings').toPublic(null));
     }
 });
 

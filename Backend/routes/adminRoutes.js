@@ -72,6 +72,7 @@ router.patch('/books/:id/status', adminAuth, adminController.updateBookStatus);
 // Display currency and exchange rate
 router.get('/settings', adminAuth, adminController.getDisplaySettings);
 router.put('/settings', adminAuth, adminController.updateDisplaySettings);
+router.post('/sms/test', adminAuth, adminController.sendTestSms);
 
 // Content upload route
 router.post('/upload-content', (req, res) => {

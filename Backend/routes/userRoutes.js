@@ -11,20 +11,18 @@ const bcrypt = require('bcryptjs');
 const { body, validationResult } = require('express-validator');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
-const sgMail = require('@sendgrid/mail');
 const { serializeUser } = require('../utils/serializeUser');
-const { sendOTP } = require('../services/sms');
+const { phoneHint } = require('../services/sms');
+const otpService = require('../services/otpService');
+const mailer = require('../services/mailer');
 
 const requireApprovedCreator = require('../middleware/requireApprovedCreator');
-
-// Initialize SendGrid
-sgMail.setApiKey(process.env.SENDGRID_API_KEY);
 
 // Rate limiter for auth endpoints (failed attempts only)
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 10,
-    message: 'Too many authentication attempts, please try again later.',
+    message: { code: 'TOO_MANY_REQUESTS', message: 'Too many tries. Wait a few minutes and try again.' },
     skipSuccessfulRequests: true,
 });
 
@@ -48,8 +46,9 @@ const validateRegistration = [
         .trim()
         .notEmpty()
         .withMessage('Phone number is required')
-        .matches(/^\d{10,15}$/)
-        .withMessage('Please provide a valid phone number (10-15 digits)'),
+        .customSanitizer((v) => String(v || '').replace(/[\s()+-]/g, ''))
+        .matches(/^\d{9,15}$/)
+        .withMessage('Please provide a valid phone number'),
     body('referralCode')
         .optional({ checkFalsy: true })
         .trim()
@@ -117,21 +116,11 @@ function phoneLookupValues(local) {
     return [local, `233${rest}`, `+233${rest}`];
 }
 
+/** Several old accounts can share a number; the verified, oldest one wins. */
 function findUserByPhone(local) {
-    return User.findOne({ phone: { $in: phoneLookupValues(local) } });
+    return User.findOne({ phone: { $in: phoneLookupValues(local) } }).sort({ isVerified: -1, createdAt: 1 });
 }
 
-function makeOtp() {
-    return String(Math.floor(100000 + Math.random() * 900000));
-}
-
-function otpResponse(otp) {
-    const payload = { message: 'Verification code sent' };
-    if (process.env.NODE_ENV !== 'production' && !process.env.MOOLRE_API_KEY) {
-        payload.devCode = otp;
-    }
-    return payload;
-}
 
 function normalizeStringArray(value) {
     if (!value) return [];
@@ -242,23 +231,114 @@ function sanitizeCreatorDraft(body = {}) {
     };
 }
 
-// Register user
-router.post('/register', authLimiter, validateRegistration, async (req, res) => {
+/**
+ * Sign-up, sign-in and codes.
+ *
+ * Nobody gets a session until they have entered a code we sent them: /register, /login and
+ * /otp/request never return a token for an unverified account. Codes live in otpService.
+ */
+
+const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/;
+const PASSWORD_MESSAGE = 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character';
+
+// Code requests per IP, on top of the per-account limits in otpService.
+const codeSendLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { code: 'TOO_MANY_REQUESTS', message: 'Too many codes asked for from this network. Try again later.' },
+});
+
+/** An unverified account with nothing bought, which a new sign-up for the same email may take over. */
+async function isAbandoned(user) {
+    if (!user || user.isVerified) return false;
+    if ((user.purchasedCourses || []).length || (user.purchasedBooks || []).length) return false;
+    if (Number(user.walletBalance || 0) > 0) return false;
+    const Entitlement = require('../models/Entitlement');
+    const Payment = require('../models/Payment');
+    const [ent, paid] = await Promise.all([
+        Entitlement.exists({ userId: user._id }),
+        Payment.exists({ userId: user._id, status: 'completed' }),
+    ]);
+    return !ent && !paid;
+}
+
+function codeSentReply(sent, extra = {}) {
+    const where = sent.channels.includes('sms') ? `your phone (${sent.phoneHint})` : 'your email';
+    return {
+        codeSent: true,
+        channels: sent.channels,
+        phoneHint: sent.phoneHint,
+        message: `We sent a 6-digit code to ${where}.`,
+        ...(sent.devCode ? { devCode: sent.devCode } : {}),
+        ...extra,
+    };
+}
+
+/**
+ * Send a code, but turn "you asked less than a minute ago" into a normal reply: the earlier
+ * code still works. Other failures come back as { codeSent:false, code, message }.
+ */
+async function trySendCode(user, purpose) {
     try {
-        // Check for validation errors
+        return codeSentReply(await otpService.issue(user, purpose));
+    } catch (error) {
+        if (error instanceof otpService.OtpError && error.code === 'TOO_SOON') {
+            return {
+                codeSent: true,
+                channels: [],
+                phoneHint: phoneHint(user.phone),
+                retryAfter: error.retryAfter,
+                message: 'We already sent you a code. Use that one, or ask again in a minute.',
+            };
+        }
+        if (error instanceof otpService.OtpError) {
+            if (error.smsError) console.error(`[otp] text not sent: ${error.smsError.code} ${error.smsError.message}`);
+            return {
+                codeSent: false,
+                code: error.code === 'SEND_FAILED' ? 'SMS_FAILED' : error.code,
+                retryAfter: error.retryAfter,
+                phoneHint: phoneHint(user.phone),
+                message: error.message,
+            };
+        }
+        throw error;
+    }
+}
+
+function signedIn(res, user, extra = {}) {
+    return res.json({ token: signUserToken(user), user: serializeUser(user), ...extra });
+}
+
+// Register with email + password. The account stays locked until the code is entered.
+router.post('/register', authLimiter, codeSendLimiter, validateRegistration, async (req, res) => {
+    try {
         const errors = validationResult(req);
         if (!errors.isEmpty()) {
             return res.status(400).json({ errors: errors.array() });
         }
 
-        const { email, password, fullName, phone, country = '', avatar = '', referralCode = '' } = req.body;
-        
-        // Log the request data (excluding password)
-        console.log('Registration attempt:', { email, fullName, phone });
-        
-        const userExists = await User.findOne({ email: email.toLowerCase() });
-        if (userExists) {
-            return res.status(400).json({ message: 'User already exists' });
+        const { email, password, fullName, country = '', avatar = '', referralCode = '' } = req.body;
+        const cleanEmail = email.toLowerCase();
+        const phone = normalizeGhPhone(req.body.phone) || String(req.body.phone || '').replace(/\D/g, '');
+
+        let user = await User.findOne({ email: cleanEmail });
+        if (user && !(await isAbandoned(user))) {
+            return res.status(400).json({
+                code: 'ACCOUNT_EXISTS',
+                message: user.isVerified
+                    ? 'An account with this email already exists. Sign in instead.'
+                    : 'An account with this email already exists. Sign in and we will send you a code.',
+            });
+        }
+
+        const local = normalizeGhPhone(phone);
+        if (local) {
+            const phoneOwner = await User.findOne({ phone: { $in: phoneLookupValues(local) }, isVerified: true });
+            if (phoneOwner && (!user || String(phoneOwner._id) !== String(user._id))) {
+                return res.status(400).json({ code: 'PHONE_TAKEN', message: 'This phone number already has an account. Sign in instead.' });
+            }
         }
 
         let referredBy = null;
@@ -271,65 +351,36 @@ router.post('/register', authLimiter, validateRegistration, async (req, res) => 
             referredBy = referrer._id;
         }
 
-        // Generate 6-digit OTP
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-        const user = new User({
-            email: email.toLowerCase(),
-            password,
-            fullName: fullName.trim(),
-            phone: String(phone || '').trim(),
-            country: String(country || '').trim(),
-            avatar: String(avatar || '').trim(),
-            profilePicture: String(avatar || '').trim(),
-            referredBy,
-            isVerified: false,
-            verificationCode: otp,
-            verificationCodeExpires: otpExpiry
-        });
-
+        if (!user) user = new User({ email: cleanEmail, isVerified: false });
+        user.password = password;
+        user.fullName = fullName.trim();
+        user.phone = phone;
+        user.country = String(country || '').trim();
+        user.avatar = String(avatar || '').trim();
+        user.profilePicture = String(avatar || '').trim();
+        user.referredBy = referredBy;
+        user.pendingProfile = undefined;
         await user.save();
-        console.log('User saved successfully. Sending OTP...');
 
-        // Send the code by SMS. If SMS fails the account is still created and the user can tap "resend".
-        let smsSent = false;
-        try {
-            const smsRes = await sendOTP(user.phone, otp);
-            smsSent = Boolean(smsRes && smsRes.status === 1);
-        } catch (smsError) {
-            console.error('Failed to send registration OTP:', smsError.message);
-        }
-
-        if (!process.env.JWT_SECRET) {
-            throw new Error('JWT_SECRET is not configured');
-        }
-
-        const token = signUserToken(user);
-
+        const sent = await trySendCode(user, 'verify');
         res.status(201).json({
-            message: smsSent
-                ? 'Account created. We sent a code to your phone.'
-                : 'Account created, but we could not send the SMS. Tap "Resend code".',
-            token,
-            user: serializeUser(user),
-            // Local testing only: never send the code back in production, or phone checks mean nothing.
-            ...(process.env.NODE_ENV !== 'production' ? { devCode: otp } : {}),
+            needsVerification: true,
+            email: user.email,
+            ...sent,
+            message: sent.codeSent
+                ? `Account created. ${sent.message}`
+                : `Account created, but ${sent.message.charAt(0).toLowerCase()}${sent.message.slice(1)}`,
         });
     } catch (error) {
-        console.error('Registration error:', error);
-        res.status(500).json({ 
-            message: 'Server error', 
-            error: error.message,
-            details: process.env.NODE_ENV === 'development' ? error.stack : undefined
-        });
+        console.error('Registration error:', error.message);
+        res.status(500).json({ message: 'Could not create the account. Try again.' });
     }
 });
 
-// Verify Account
+// Enter the code sent after /register (or after signing in to an unverified account).
 router.post('/verify-account', authLimiter, [
     body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-    body('code').isLength({ min: 6, max: 6 }).withMessage('6-digit code is required')
+    body('code').trim().isLength({ min: 6, max: 6 }).withMessage('6-digit code is required')
 ], async (req, res) => {
     try {
         const errors = validationResult(req);
@@ -337,68 +388,41 @@ router.post('/verify-account', authLimiter, [
             return res.status(400).json({ errors: errors.array() });
         }
 
-        const { email, code } = req.body;
-        const user = await User.findOne({ 
-            email: email.toLowerCase(),
-            verificationCode: code,
-            verificationCodeExpires: { $gt: Date.now() }
-        });
+        const user = await User.findOne({ email: req.body.email.toLowerCase() });
+        if (!user) return res.status(400).json({ code: 'NO_CODE', message: 'Ask for a code first.' });
 
-        if (!user) {
-            return res.status(400).json({ message: 'Invalid or expired verification code' });
-        }
-
+        await otpService.check(user, ['verify', 'login'], req.body.code);
         user.isVerified = true;
-        user.verificationCode = undefined;
-        user.verificationCodeExpires = undefined;
         await user.save();
-
-        const token = signUserToken(user);
-        res.json({
-            message: 'Account verified successfully',
-            token,
-            user: serializeUser(user)
-        });
+        signedIn(res, user, { message: 'Account confirmed' });
     } catch (error) {
-        console.error('Account verification error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+        otpService.sendOtpError(res, error);
     }
 });
 
-// Resend OTP
-router.post('/resend-otp', authLimiter, [
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required')
+// Send the code again, by email address or phone number.
+router.post('/resend-otp', codeSendLimiter, [
+    body('email').optional({ checkFalsy: true }).isEmail().normalizeEmail(),
+    body('phone').optional({ checkFalsy: true }).trim(),
 ], async (req, res) => {
     try {
-        const { email } = req.body;
-        const user = await User.findOne({ email: email.toLowerCase() });
+        const generic = { codeSent: true, message: 'If that account still needs a code, we sent a new one.' };
+        let user = null;
+        if (req.body.email) user = await User.findOne({ email: req.body.email.toLowerCase() });
+        else if (normalizeGhPhone(req.body.phone)) user = await findUserByPhone(normalizeGhPhone(req.body.phone));
+        if (!user || user.isVerified) return res.json(generic);
 
-        if (!user) {
-            return res.status(404).json({ message: 'User not found' });
-        }
-
-        if (user.isVerified) {
-            return res.status(400).json({ message: 'Account is already verified' });
-        }
-
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        user.verificationCode = otp;
-        user.verificationCodeExpires = new Date(Date.now() + 10 * 60 * 1000);
-        await user.save();
-
-        await sendOTP(user.phone, otp);
-
-        res.json({ message: 'Verification code resent successfully' });
+        const sent = await trySendCode(user, 'verify');
+        if (!sent.codeSent) return res.status(sent.code === 'SMS_FAILED' ? 502 : 429).json(sent);
+        res.json(sent);
     } catch (error) {
-        console.error('Resend OTP error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+        otpService.sendOtpError(res, error);
     }
 });
 
-// Login user
+// Sign in with email + password. Unverified accounts get a code instead of a session.
 router.post('/login', authLimiter, validateLogin, async (req, res) => {
     try {
-        // Check for validation errors
         const errors = validationResult(req);
         if (!errors.isEmpty()) {
             return res.status(400).json({ errors: errors.array() });
@@ -406,28 +430,32 @@ router.post('/login', authLimiter, validateLogin, async (req, res) => {
 
         const { email, password } = req.body;
         const user = await User.findOne({ email: email.toLowerCase() });
-        
-        if (!user) {
+        if (!user || !(await bcrypt.compare(password, user.password))) {
             return res.status(400).json({ message: 'Incorrect email or password' });
         }
 
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) {
-            return res.status(400).json({ message: 'Incorrect email or password' });
+        if (!user.isVerified) {
+            const sent = await trySendCode(user, 'verify');
+            return res.status(403).json({
+                code: 'NOT_VERIFIED',
+                email: user.email,
+                ...sent,
+                sendError: sent.codeSent ? undefined : sent.code,
+                message: sent.codeSent
+                    ? `Confirm your account first. ${sent.message}`
+                    : `Confirm your account first, but ${sent.message.charAt(0).toLowerCase()}${sent.message.slice(1)}`,
+            });
         }
 
-        const token = signUserToken(user);
-
-        res.json({
-            token,
-            user: serializeUser(user)
-        });
+        signedIn(res, user);
     } catch (error) {
-        res.status(500).json({ message: 'Server error', error: error.message });
+        console.error('Login error:', error.message);
+        res.status(500).json({ message: 'Could not sign in. Try again.' });
     }
 });
 
-router.post('/otp/request', authLimiter, [
+// Phone sign-in / sign-up: step 1, send the code.
+router.post('/otp/request', authLimiter, codeSendLimiter, [
     body('phone').trim().notEmpty().withMessage('Phone number is required'),
     body('purpose').isIn(['login', 'signup']).withMessage('Purpose must be login or signup'),
     body('fullName').optional({ checkFalsy: true }).trim(),
@@ -445,65 +473,73 @@ router.post('/otp/request', authLimiter, [
         }
 
         const purpose = req.body.purpose;
-        const fullName = String(req.body.fullName || '').trim();
-        const email = String(req.body.email || '').trim().toLowerCase();
         let user = await findUserByPhone(phone);
-        const otp = makeOtp();
-        const otpExpiry = new Date(Date.now() + 10 * 60 * 1000);
 
         if (purpose === 'login') {
             if (!user) {
-                return res.status(400).json({ message: 'No account with this number. Create one instead.' });
+                return res.status(400).json({ code: 'NO_ACCOUNT', message: 'No account with this number. Create one instead.' });
             }
         } else {
+            const fullName = String(req.body.fullName || '').trim();
+            const email = String(req.body.email || '').trim().toLowerCase();
             if (!/^[a-zA-Z\s]{2,100}$/.test(fullName)) {
                 return res.status(400).json({ message: 'Enter your full name using letters only.' });
             }
             if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
                 return res.status(400).json({ message: 'Enter a valid email address.' });
             }
-
-            const emailOwner = await User.findOne({ email });
-            if (emailOwner && (!user || String(emailOwner._id) !== String(user._id))) {
-                return res.status(400).json({ message: 'This email is already in use.' });
+            if (user && user.isVerified) {
+                return res.status(400).json({ code: 'PHONE_TAKEN', message: 'This number already has an account. Sign in instead.' });
             }
 
-            if (user && user.isVerified) {
-                return res.status(400).json({ message: 'This number already has an account. Sign in instead.' });
+            const emailOwner = await User.findOne({ email });
+            const ownedByOther = emailOwner && (!user || String(emailOwner._id) !== String(user._id));
+            if (ownedByOther && !(await isAbandoned(emailOwner))) {
+                return res.status(400).json({ code: 'EMAIL_TAKEN', message: 'This email is already in use. Sign in with it instead.' });
             }
 
             if (!user) {
-                user = new User({
-                    email,
-                    password: `Qx${crypto.randomBytes(8).toString('hex')}A1!`,
-                    fullName,
-                    phone,
-                    country: 'Ghana',
-                    isVerified: false,
-                });
+                if (ownedByOther) {
+                    // An abandoned sign-up holds this email. The new person proves their phone first.
+                    user = new User({
+                        email: `pending-${crypto.randomBytes(6).toString('hex')}@signup.quickx.invalid`,
+                        password: `Qx${crypto.randomBytes(8).toString('hex')}A1!`,
+                        fullName,
+                        phone,
+                        country: 'Ghana',
+                        isVerified: false,
+                        pendingProfile: { fullName, email },
+                    });
+                } else {
+                    user = new User({
+                        email,
+                        password: `Qx${crypto.randomBytes(8).toString('hex')}A1!`,
+                        fullName,
+                        phone,
+                        country: 'Ghana',
+                        isVerified: false,
+                    });
+                }
             } else {
-                user.fullName = fullName;
-                user.email = email;
+                // Never change an existing account's name or email before its phone is proved.
+                user.pendingProfile = { fullName, email };
             }
+            await user.save();
         }
 
-        user.verificationCode = otp;
-        user.verificationCodeExpires = otpExpiry;
-        await user.save();
-
-        res.json(otpResponse(otp));
-        sendOTP(user.phone, otp).catch((smsError) => {
-            console.error('Failed to send login OTP:', smsError);
-        });
+        const sent = await trySendCode(user, purpose === 'login' ? 'login' : 'verify');
+        if (!sent.codeSent) return res.status(sent.code === 'SMS_FAILED' ? 502 : 429).json(sent);
+        res.json(sent);
     } catch (error) {
-        console.error('OTP request error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+        console.error('OTP request error:', error.message);
+        res.status(500).json({ message: 'Could not send the code. Try again.' });
     }
 });
 
+// Phone sign-in / sign-up: step 2, check the code and sign in.
 router.post('/otp/verify', authLimiter, [
     body('phone').trim().notEmpty().withMessage('Phone number is required'),
-    body('code').isLength({ min: 6, max: 6 }).withMessage('Enter the 6-digit code'),
+    body('code').trim().isLength({ min: 6, max: 6 }).withMessage('Enter the 6-digit code'),
 ], async (req, res) => {
     try {
         const errors = validationResult(req);
@@ -512,34 +548,41 @@ router.post('/otp/verify', authLimiter, [
         }
 
         const phone = normalizeGhPhone(req.body.phone);
-        const code = String(req.body.code || '').trim();
         if (!phone) {
             return res.status(400).json({ message: 'Enter a valid Ghana number (10 digits starting with 0).' });
         }
 
         const user = await findUserByPhone(phone);
         if (!user) {
-            return res.status(400).json({ message: 'No account found for this number.' });
-        }
-        if (!user.verificationCode || String(user.verificationCode) !== code) {
-            return res.status(400).json({ message: 'That code is incorrect.' });
-        }
-        if (!user.verificationCodeExpires || user.verificationCodeExpires < Date.now()) {
-            return res.status(400).json({ message: 'That code has expired. Request a new one.' });
+            return res.status(400).json({ code: 'NO_ACCOUNT', message: 'No account found for this number.' });
         }
 
+        // Check the email is still free before using up the code.
+        const pending = user.pendingProfile && user.pendingProfile.email ? user.pendingProfile : null;
+        let staleHolder = null;
+        if (pending && pending.email !== user.email) {
+            const holder = await User.findOne({ email: pending.email });
+            if (holder && String(holder._id) !== String(user._id)) {
+                if (!(await isAbandoned(holder))) {
+                    return res.status(400).json({ code: 'EMAIL_TAKEN', message: 'That email was just used by another account. Start again with a different email.' });
+                }
+                staleHolder = holder;
+            }
+        }
+
+        await otpService.check(user, ['login', 'verify'], req.body.code);
+
+        if (pending) {
+            if (staleHolder) await User.deleteOne({ _id: staleHolder._id, isVerified: false });
+            user.fullName = pending.fullName || user.fullName;
+            user.email = pending.email;
+        }
+        user.pendingProfile = undefined;
         user.isVerified = true;
-        user.verificationCode = undefined;
-        user.verificationCodeExpires = undefined;
         await user.save();
-
-        res.json({
-            token: signUserToken(user),
-            user: serializeUser(user),
-        });
+        signedIn(res, user);
     } catch (error) {
-        console.error('OTP verify error:', error);
-        res.status(500).json({ message: 'Server error', error: error.message });
+        otpService.sendOtpError(res, error);
     }
 });
 
@@ -815,123 +858,87 @@ router.get('/referrals', auth, async (req, res) => {
     }
 });
 
-// Forgot password route
-router.post('/forgot-password', authLimiter, [
-    body('email')
-        .isEmail()
-        .normalizeEmail()
-        .withMessage('Please provide a valid email')
-], async (req, res) => {
+/** Find an account from what the person typed: an email address or a Ghana phone number. */
+async function findByIdentifier(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return null;
+    if (value.includes('@')) return User.findOne({ email: value.toLowerCase() });
+    const local = normalizeGhPhone(value);
+    return local ? findUserByPhone(local) : null;
+}
+
+// Forgot password, step 1: send a reset code by SMS (and email when it is set up).
+router.post('/forgot-password', authLimiter, codeSendLimiter, async (req, res) => {
     try {
-        // Check for validation errors
-        const errors = validationResult(req);
-        if (!errors.isEmpty()) {
-            return res.status(400).json({ errors: errors.array() });
+        const identifier = String(req.body.identifier || req.body.email || req.body.phone || '').trim();
+        if (!identifier) {
+            return res.status(400).json({ message: 'Enter your phone number or email.' });
         }
-
-        const { email } = req.body;
-        const user = await User.findOne({ email: email.toLowerCase() });
-
-        if (!user) {
-            // For security reasons, don't reveal if the email exists or not
-            return res.json({ message: 'If your email is registered, you will receive a password reset link shortly.' });
-        }
-
-        // Generate reset token
-        const resetToken = crypto.randomBytes(32).toString('hex');
-        const resetExpires = Date.now() + 3600000; // 1 hour from now
-
-        // Save token and expiration to user
-        user.resetPasswordToken = resetToken;
-        user.resetPasswordExpires = resetExpires;
-        await user.save();
-
-        // Create reset URL
-        const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${resetToken}`;
-
-        // Send email
-        const msg = {
-            to: user.email,
-            from: process.env.SENDGRID_FROM_EMAIL,
-            subject: 'Password Reset Request',
-            html: `
-                <h1>Password Reset Request</h1>
-                <p>You requested a password reset. Click the link below to reset your password:</p>
-                <a href="${resetUrl}" style="display: inline-block; padding: 10px 20px; background-color: #4F46E5; color: white; text-decoration: none; border-radius: 5px;">Reset Password</a>
-                <p>This link will expire in 1 hour.</p>
-                <p>If you didn't request this, please ignore this email.</p>
-            `
+        const generic = {
+            sent: true,
+            codeSent: true,
+            channels: [],
+            message: 'If an account matches, we sent it a 6-digit code.',
         };
+        const user = await findByIdentifier(identifier);
+        if (!user) return res.json(generic);
 
-        await sgMail.send(msg);
-
-        res.json({ message: 'If your email is registered, you will receive a password reset link shortly.' });
+        const sent = await trySendCode(user, 'reset');
+        if (!sent.codeSent) return res.status(sent.code === 'SMS_FAILED' ? 502 : 429).json(sent);
+        res.json({ ...generic, ...sent, sent: true });
     } catch (error) {
-        console.error('Forgot password error:', error);
-        res.status(500).json({ 
-            message: 'Server error', 
-            error: process.env.NODE_ENV === 'development' ? error.message : undefined 
-        });
+        console.error('Forgot password error:', error.message);
+        res.status(500).json({ message: 'Could not send the code. Try again.' });
     }
 });
 
-// Reset password route
+// Forgot password, step 2: the code and a new password. Signs the person in.
+// Still accepts { token, password } from reset links emailed before codes existed.
 router.post('/reset-password', authLimiter, [
-    body('token')
-        .notEmpty()
-        .withMessage('Reset token is required'),
     body('password')
         .isLength({ min: 8 })
         .withMessage('Password must be at least 8 characters long')
-        .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/)
-        .withMessage('Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character')
+        .matches(PASSWORD_RULE)
+        .withMessage(PASSWORD_MESSAGE)
 ], async (req, res) => {
     try {
-        // Check for validation errors
         const errors = validationResult(req);
         if (!errors.isEmpty()) {
             return res.status(400).json({ errors: errors.array() });
         }
 
-        const { token, password } = req.body;
-
-        // Find user with valid reset token
-        const user = await User.findOne({
-            resetPasswordToken: token,
-            resetPasswordExpires: { $gt: Date.now() }
-        });
-
-        if (!user) {
-            return res.status(400).json({ message: 'Invalid or expired reset token' });
+        const { token, identifier, code, password } = req.body;
+        let user;
+        if (token) {
+            user = await User.findOne({ resetPasswordToken: String(token), resetPasswordExpires: { $gt: Date.now() } });
+            if (!user) return res.status(400).json({ code: 'EXPIRED', message: 'This reset link is invalid or has expired. Ask for a new code.' });
+            user.resetPasswordToken = undefined;
+            user.resetPasswordExpires = undefined;
+        } else {
+            user = await findByIdentifier(identifier);
+            if (!user) return res.status(400).json({ code: 'NO_CODE', message: 'Ask for a code first.' });
+            await otpService.check(user, ['reset'], code);
         }
 
-        // Update password and clear reset token fields
+        // The code (or link) reached their phone or inbox, so the account is theirs.
+        user.isVerified = true;
         user.password = password;
-        user.resetPasswordToken = undefined;
-        user.resetPasswordExpires = undefined;
+        user.passwordChangedAt = new Date();
         await user.save();
 
-        // Send confirmation email
-        const msg = {
-            to: user.email,
-            from: process.env.SENDGRID_FROM_EMAIL,
-            subject: 'Password Reset Successful',
-            html: `
-                <h1>Password Reset Successful</h1>
-                <p>Your password has been successfully reset.</p>
-                <p>If you didn't make this change, please contact support immediately.</p>
-            `
-        };
+        if (mailer.isConfigured() && user.email && !user.email.endsWith('.invalid')) {
+            mailer
+                .sendMail({
+                    to: user.email,
+                    subject: 'Your QuickX password was changed',
+                    html: '<p>Your QuickX password was just changed.</p><p>If this was not you, reply to this email or contact support right away.</p>',
+                })
+                .catch((e) => console.error('[reset] confirmation email failed:', e.message));
+        }
 
-        await sgMail.send(msg);
-
-        res.json({ message: 'Password has been reset successfully' });
+        signedIn(res, user, { message: 'Password changed' });
     } catch (error) {
-        console.error('Reset password error:', error);
-        res.status(500).json({ 
-            message: 'Server error', 
-            error: process.env.NODE_ENV === 'development' ? error.message : undefined 
-        });
+        otpService.sendOtpError(res, error, 'Could not change the password. Try again.');
     }
 });
 
