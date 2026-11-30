@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
+import { setSupport } from '../lib/support';
 
 /**
  * Money rules:
@@ -115,6 +116,7 @@ export async function fetchPlatformCurrencySettings() {
     if (data?.defaultCurrency) {
       setCurrencySettings({ currency: data.defaultCurrency, exchangeRateUsdToGhs: data.exchangeRateUsdToGhs });
     }
+    if (data?.support) setSupport(data.support);
   } catch {
     // offline: keep the last known settings
   }

@@ -64,6 +64,7 @@ const AdminMembers = lazy(() => import('./features/admin/AdminMembers'));
 const AdminSessions = lazy(() => import('./features/admin/AdminSessions'));
 const AdminOverview = lazy(() => import('./features/admin/AdminOverview'));
 const AdminPie = lazy(() => import('./features/admin/AdminPie'));
+const AdminSettings = lazy(() => import('./features/admin/AdminSettings'));
 const AdminEvents = lazy(() => import('./pages/Admin/AdminEvents'));
 
 const legacy = { legacy: true };
@@ -177,7 +178,7 @@ const router = createBrowserRouter([
           { path: 'pie', element: <AdminPie /> },
           { path: 'courses/add', element: <AddCourse />, handle: legacy },
           { path: 'courses/edit/:courseId', element: <EditCourse />, handle: legacy },
-          { path: 'settings', element: <AdminDashboard />, handle: legacy },
+          { path: 'settings', element: <AdminSettings /> },
           { path: 'coupons', element: <AdminDashboard />, handle: legacy },
           { path: 'withdrawals', element: <AdminDashboard />, handle: legacy },
           { path: '*', element: go('/admin/dashboard') },

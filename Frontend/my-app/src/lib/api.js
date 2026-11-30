@@ -51,6 +51,14 @@ api.interceptors.response.use(
     if (status === 401 && sentToken && !/\/users\/(login|register)/.test(url)) {
       session.clear();
     }
+    // Signed in to an account that never entered its code: sign out and ask for the code.
+    if (status === 403 && sentToken && error.response?.data?.code === 'NOT_VERIFIED') {
+      const email = error.response.data.email || session.user()?.email || '';
+      session.clear();
+      if (email && !window.location.pathname.startsWith('/verify-account')) {
+        window.location.assign(`/verify-account?email=${encodeURIComponent(email)}&resend=1`);
+      }
+    }
     return Promise.reject(error);
   }
 );
@@ -81,5 +89,7 @@ adminApi.interceptors.response.use(
 /** Message to show a person when a request fails. */
 export function errorMessage(error, fallback = 'Something went wrong. Please try again.') {
   if (!error?.response) return 'Cannot reach the server. Check your connection and try again.';
-  return error.response.data?.message || fallback;
+  const data = error.response.data;
+  if (typeof data === 'string' && data.trim() && data.length < 200) return data;
+  return data?.message || data?.errors?.[0]?.msg || fallback;
 }

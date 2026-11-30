@@ -5,12 +5,11 @@ import { FaWhatsapp } from 'react-icons/fa';
 import { api, errorMessage } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { formatDate } from '../../lib/format';
+import { useSupport } from '../../lib/support';
 import { Alert, Badge, Button, Card, Container, EmptyState, Field, Input, PageHeader, Skeleton, Textarea } from '../../ui/primitives';
 import { Reveal } from '../../ui/motion';
 import FeatureGate from '../billing/FeatureGate';
 
-const WHATSAPP_URL =
-  'https://wa.me/233559037872?text=' + encodeURIComponent('Hello Maxwell, I am a mentorship member on QuickX.');
 
 const STATUS = {
   upcoming: { label: 'Upcoming', tone: 'brand' },
@@ -76,6 +75,7 @@ function BookingForm({ onBooked }) {
 }
 
 function Sessions() {
+  const support = useSupport();
   const { data, loading, error, reload } = useApi('/api/bookings');
   const [cancelling, setCancelling] = useState('');
   const [actionError, setActionError] = useState('');
@@ -105,7 +105,7 @@ function Sessions() {
               <h2 className="font-semibold text-fg">Message Maxwell directly</h2>
               <p className="mt-1 text-sm text-fg-muted">Quick questions between sessions.</p>
             </div>
-            <Button href={WHATSAPP_URL} target="_blank" rel="noreferrer" variant="secondary">
+            <Button href={support.link('Hello Maxwell, I am a mentorship member on QuickX.')} target="_blank" rel="noreferrer" variant="secondary">
               <FaWhatsapp className="h-4 w-4 text-up" />
               WhatsApp
             </Button>
