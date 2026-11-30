@@ -65,6 +65,7 @@ const AdminSessions = lazy(() => import('./features/admin/AdminSessions'));
 const AdminOverview = lazy(() => import('./features/admin/AdminOverview'));
 const AdminPie = lazy(() => import('./features/admin/AdminPie'));
 const AdminSettings = lazy(() => import('./features/admin/AdminSettings'));
+const BookReader = lazy(() => import('./features/books/BookReader'));
 const AdminEvents = lazy(() => import('./pages/Admin/AdminEvents'));
 
 const legacy = { legacy: true };
@@ -103,6 +104,7 @@ const router = createBrowserRouter([
       { path: 'school/course/:courseId', element: <CoursePlayer />, handle: { legacy: true, bare: true } },
       { path: 'store', element: <Store />, handle: legacy },
       { path: 'store/:bookId', element: <BookDetails />, handle: legacy },
+      { path: 'store/:bookId/read', element: <BookReader />, handle: { bare: true } },
       { path: 'checkout', element: <Checkout />, handle: legacy },
       { path: 'download/book', element: <BookGuestDownload />, handle: legacy },
       { path: 'events', element: <Events />, handle: legacy },

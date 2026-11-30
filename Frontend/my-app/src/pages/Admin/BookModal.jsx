@@ -6,6 +6,65 @@ import { API_URL } from '@/config/api';
 import { uploadFileToS3 } from '../../utils/uploadToS3';
 import { publicAssetUrl } from '../../utils/publicAssetUrl';
 
+const FREE_READ_OPTIONS = [
+    { value: 'none', label: 'Off', hint: 'Only buyers can read it.' },
+    { value: 'preview', label: 'Free preview', hint: 'Signed-in members read the first pages, then buy.' },
+    { value: 'full', label: 'Whole book free', hint: 'Signed-in members read it all online.' },
+];
+
+/** "Free reading": members read online (never download) without buying. */
+function FreeReading({ value, pages, isEpub, onChange }) {
+    return (
+        <div className="mt-5 rounded-xl border border-line p-4">
+            <p className="text-sm font-semibold text-fg">Free reading</p>
+            <p className="mt-1 text-xs text-fg-muted">
+                Readers must sign up first. They read page pictures in the site or app with their name stamped on every page.
+                They never get the PDF, cannot print it, and screenshots are blocked in the app.
+            </p>
+            {isEpub ? (
+                <p className="mt-3 text-xs text-warn">Only PDF books can be read online. This file is an EPUB.</p>
+            ) : (
+                <>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                        {FREE_READ_OPTIONS.map((opt) => (
+                            <label
+                                key={opt.value}
+                                className={`cursor-pointer rounded-lg border p-3 text-sm transition ${
+                                    value === opt.value ? 'border-brand-400/70 bg-brand-500/10' : 'border-line hover:border-line-strong'
+                                }`}
+                            >
+                                <input
+                                    type="radio"
+                                    name="freeRead"
+                                    value={opt.value}
+                                    checked={value === opt.value}
+                                    onChange={() => onChange({ freeRead: opt.value })}
+                                    className="sr-only"
+                                />
+                                <span className="block font-semibold text-fg">{opt.label}</span>
+                                <span className="mt-0.5 block text-xs text-fg-muted">{opt.hint}</span>
+                            </label>
+                        ))}
+                    </div>
+                    {value === 'preview' ? (
+                        <label className="mt-3 flex items-center gap-2 text-sm text-fg-muted">
+                            Free pages
+                            <input
+                                type="number"
+                                min="1"
+                                max="500"
+                                value={pages}
+                                onChange={(e) => onChange({ previewPages: e.target.value })}
+                                className="w-24 rounded-lg border border-line px-3 py-1.5 text-fg focus:border-brand-500 focus:ring-2 focus:ring-brand-500"
+                            />
+                        </label>
+                    ) : null}
+                </>
+            )}
+        </div>
+    );
+}
+
 const BookModal = ({ book, onClose, onSave }) => {
     const [formData, setFormData] = useState({
         title: '',
@@ -22,6 +81,8 @@ const BookModal = ({ book, onClose, onSave }) => {
         watermarkTemplate: '',
         published: new Date().toISOString().split('T')[0],
         listingStatus: 'published',
+        freeRead: 'none',
+        previewPages: 10,
         deliveryOptions: {
             availableTypes: ['pickup', 'pay_on_delivery', 'instant_pay'],
             estimatedDays: '2 - 4 business days',
@@ -61,6 +122,8 @@ const BookModal = ({ book, onClose, onSave }) => {
                 watermarkTemplate: book.watermarkTemplate || '',
                 published: book.published || new Date().toISOString().split('T')[0],
                 listingStatus: book.listingStatus || 'published',
+                freeRead: book.freeRead || 'none',
+                previewPages: book.previewPages || 10,
                 deliveryOptions: {
                     availableTypes,
                     estimatedDays,
@@ -214,6 +277,8 @@ const BookModal = ({ book, onClose, onSave }) => {
             // Add conditional fields based on book type
             if (formData.type === 'ebook') {
                 bookData.fileUrl = formData.fileUrl || '';
+                bookData.freeRead = formData.freeRead || 'none';
+                bookData.previewPages = parseInt(formData.previewPages, 10) || 10;
             } else if (formData.type === 'hardcopy') {
                 bookData.stock = parseInt(formData.stock) || 0;
                 bookData.deliveryFee = parseFloat(formData.deliveryOptions?.deliveryFee ?? formData.deliveryFee) || 0;
@@ -549,6 +614,15 @@ const BookModal = ({ book, onClose, onSave }) => {
                                             />
                                         </div>
                                     </div>
+
+                                    {formData.type === 'ebook' ? (
+                                        <FreeReading
+                                            value={formData.freeRead}
+                                            pages={formData.previewPages}
+                                            isEpub={/\.epub($|\?)/i.test(formData.fileUrl || '')}
+                                            onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))}
+                                        />
+                                    ) : null}
                                 </div>
 
                                 {/* Additional Details */}

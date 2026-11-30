@@ -212,6 +212,15 @@ export default function Account() {
                         Open
                       </a>
                     ) : null}
+                    {book.fileUrl && !/\.epub($|\?)/i.test(book.fileUrl) ? (
+                      <Link
+                        to={`/store/${book._id}/read`}
+                        className="ml-4 mt-1.5 inline-flex items-center gap-1.5 text-sm font-semibold text-brand-400 hover:underline"
+                      >
+                        <FiBookOpen className="h-3.5 w-3.5" />
+                        Read online
+                      </Link>
+                    ) : null}
                   </div>
                 </Card>
               ))}

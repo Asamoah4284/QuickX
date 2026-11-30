@@ -45,6 +45,11 @@ export default function BookMarketplaceCard({
           >
             {isEbook ? 'E-book' : 'Print'}
           </span>
+          {isEbook && (book.freeRead === 'full' || book.freeRead === 'preview') && !inCart ? (
+            <span className="absolute bottom-1.5 left-1.5 right-1.5 rounded-md bg-up py-0.5 text-center text-[10px] font-bold uppercase tracking-wide text-white shadow">
+              {book.freeRead === 'full' ? 'Read free' : 'Free preview'}
+            </span>
+          ) : null}
           {inCart ? (
             <span className="absolute bottom-1.5 left-1.5 right-1.5 rounded-md bg-ink-850/95 py-0.5 text-center text-[10px] font-bold text-up shadow">
               In cart · {cartQuantity}

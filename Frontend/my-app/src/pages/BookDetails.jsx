@@ -18,6 +18,7 @@ import {
   FiUsers,
   FiShield,
   FiCheckCircle,
+  FiBookOpen,
 } from 'react-icons/fi';
 import { FaTelegramPlane } from 'react-icons/fa';
 import { formatGhs } from '../utils/formatGhs';
@@ -1033,6 +1034,23 @@ function BookDetails() {
                     ))}
                   </ul>
                 </div>
+              ) : null}
+
+              {book.type === 'ebook' && (book.freeRead === 'preview' || book.freeRead === 'full') ? (
+                <Link
+                  to={`/store/${book._id}/read`}
+                  className="flex w-full max-w-md items-center gap-4 rounded-2xl border border-up/30 bg-up/10 px-5 py-4 transition hover:bg-up/15"
+                >
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-up/15 text-up">
+                    <FiBookOpen className="h-5 w-5" aria-hidden />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-base font-bold text-fg">
+                      {book.freeRead === 'full' ? 'Read this book free' : `Read the first ${book.previewPages || 10} pages free`}
+                    </span>
+                    <span className="block text-xs text-fg-muted">Online, with a free QuickX account</span>
+                  </span>
+                </Link>
               ) : null}
 
               {book.type === 'ebook' && !offerGroup?.options?.length ? (
