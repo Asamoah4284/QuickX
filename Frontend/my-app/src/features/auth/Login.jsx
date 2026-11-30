@@ -33,6 +33,14 @@ export default function Login() {
       session.set(data.token, data.user);
       afterAuth(navigate, location.state);
     } catch (err) {
+      const data = err.response?.data;
+      if (err.response?.status === 403 && data?.code === 'NOT_VERIFIED') {
+        // The account was never confirmed: a code was just sent, enter it first.
+        navigate(`/verify-account?email=${encodeURIComponent(data.email || form.email.trim())}&hint=${encodeURIComponent(data.phoneHint || '')}`, {
+          state: { ...(location.state || {}), notice: data.message, codeSent: data.codeSent !== false, devCode: data.devCode },
+        });
+        return;
+      }
       setError(errorMessage(err, 'Could not log in. Check your details and try again.'));
     } finally {
       setBusy(false);

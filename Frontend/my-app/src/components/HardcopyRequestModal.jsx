@@ -2,9 +2,9 @@ import { useEffect, useState, useMemo } from 'react';
 import { FiX, FiMapPin, FiTruck, FiCreditCard, FiClock, FiCheckCircle } from 'react-icons/fi';
 import { formatGhs } from '../utils/formatGhs';
 import { getCurrencySymbol } from '../utils/currencyStore';
+import { whatsappLink } from '../lib/support';
 
 const DEFAULT_BOOK_COVER = '/images/bk-1.jpg';
-const WHATSAPP_NUMBER = '233559037872';
 
 /**
  * Modal form to order a physical book with configured delivery options:
@@ -107,7 +107,7 @@ export default function HardcopyRequestModal({ book, open, onClose, onSelectInst
         : `📍 *Delivery Address:* ${location.trim()}`,
     ].filter(Boolean);
 
-    const whatsappUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(lines.join('\n'))}`;
+    const whatsappUrl = whatsappLink(lines.join('\n'));
     window.open(whatsappUrl, '_blank');
     onClose();
   };

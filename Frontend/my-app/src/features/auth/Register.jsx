@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { api, session } from '../../lib/api';
+import { api } from '../../lib/api';
 import { savePendingCheckout } from '../../utils/pendingCheckout';
 import { Alert, Button, Field, Input } from '../../ui/primitives';
 import AuthShell, { PASSWORD_HINT, PasswordInput, passwordProblem } from './AuthShell';
@@ -42,11 +42,17 @@ export default function Register() {
         password: form.password,
         ...(form.referralCode.trim() ? { referralCode: form.referralCode.trim().toUpperCase() } : {}),
       };
+      // No session yet: the account opens once the code is entered.
       const { data } = await api.post('/api/users/register', payload);
       sessionStorage.setItem('justRegistered', 'true');
-      session.set(data.token, data.user);
-      navigate(`/verify-account?email=${encodeURIComponent(payload.email)}&phone=${encodeURIComponent(payload.phone)}`, {
-        state: { from: location.state?.from || null, checkout },
+      navigate(`/verify-account?email=${encodeURIComponent(data.email || payload.email)}&hint=${encodeURIComponent(data.phoneHint || '')}`, {
+        state: {
+          from: location.state?.from || null,
+          checkout,
+          notice: data.message,
+          codeSent: data.codeSent !== false,
+          devCode: data.devCode,
+        },
       });
     } catch (err) {
       const data = err.response?.data;

@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import { Container, Eyebrow } from '../../ui/primitives';
 import { LEGAL } from '../../lib/legal';
+import { useSupport } from '../../lib/support';
 
 function Section({ title, children }) {
   return (
@@ -23,6 +24,7 @@ function List({ items }) {
 }
 
 export default function Privacy() {
+  const support = useSupport();
   return (
     <>
       <Helmet>
@@ -179,12 +181,12 @@ export default function Privacy() {
         <Section title="Contact us">
           <p>
             Email{' '}
-            <a href={`mailto:${LEGAL.supportEmail}`} className="font-semibold text-brand-300 hover:underline">
-              {LEGAL.supportEmail}
+            <a href={`mailto:${support.email}`} className="font-semibold text-brand-300 hover:underline">
+              {support.email}
             </a>{' '}
             or message us on WhatsApp at{' '}
-            <a href={LEGAL.whatsappUrl} target="_blank" rel="noreferrer" className="font-semibold text-brand-300 hover:underline">
-              {LEGAL.whatsappNumber}
+            <a href={support.link()} target="_blank" rel="noreferrer" className="font-semibold text-brand-300 hover:underline">
+              {support.display}
             </a>
             .
           </p>

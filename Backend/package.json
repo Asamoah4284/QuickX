@@ -21,6 +21,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1024.0",
     "@aws-sdk/s3-request-presigner": "^3.1024.0",
+    "@napi-rs/canvas": "^0.1.65",
     "@sendgrid/mail": "^8.1.5",
     "axios": "^1.8.4",
     "bcryptjs": "^3.0.2",
@@ -37,6 +38,7 @@
     "mongoose": "^8.13.1",
     "multer-s3": "^3.0.1",
     "nodemailer": "^7.0.3",
+    "pdfjs-dist": "^4.10.38",
     "web-push": "^3.6.7"
   }
 }

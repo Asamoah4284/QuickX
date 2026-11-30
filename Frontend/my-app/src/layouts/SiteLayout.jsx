@@ -21,6 +21,7 @@ import { FaTelegramPlane, FaWhatsapp } from 'react-icons/fa';
 import { useAuth } from '../lib/auth';
 import { FEATURE_LIST } from '../lib/features';
 import { cx } from '../lib/format';
+import { useSupport } from '../lib/support';
 import { Avatar, Button, Container, PageLoader } from '../ui/primitives';
 import { Sheet } from '../ui/overlays';
 import BrandLogo, { LogoMark } from '../ui/Logo';
@@ -30,7 +31,6 @@ import { ThemeButton, ThemeChoice } from '../ui/ThemeToggle';
 import InstallAppBanner from '../components/InstallAppBanner';
 import { clearServerPushSubscription, ensurePushSubscription } from '../utils/webPush';
 
-const WHATSAPP_URL = 'https://wa.me/233559037872?text=' + encodeURIComponent('Hello! I would like to get in touch with you.');
 
 const TELEGRAM_URL = 'https://t.me/quickxtrading';
 
@@ -389,6 +389,7 @@ function BottomTabs() {
 }
 
 function Footer() {
+  const support = useSupport();
   return (
     <footer className="border-t border-line bg-ink-900">
       <Container className="grid gap-10 py-14 sm:grid-cols-2 lg:grid-cols-4">
@@ -409,7 +410,7 @@ function Footer() {
               Join us on Telegram
             </a>
             <a
-              href={WHATSAPP_URL}
+              href={support.link('Hello! I would like to get in touch with you.')}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 text-sm font-semibold text-up hover:underline"

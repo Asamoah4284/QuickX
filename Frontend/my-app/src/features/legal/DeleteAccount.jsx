@@ -7,6 +7,7 @@ import { useApi } from '../../lib/useApi';
 import { useAuth } from '../../lib/auth';
 import { cedis } from '../../lib/format';
 import { LEGAL } from '../../lib/legal';
+import { useSupport } from '../../lib/support';
 import { clearServerPushSubscription } from '../../utils/webPush';
 import { Alert, Button, Card, Container, Eyebrow, Field, Input, Skeleton } from '../../ui/primitives';
 
@@ -105,6 +106,7 @@ function DeletePanel() {
 }
 
 export default function DeleteAccount() {
+  const support = useSupport();
   const { isSignedIn } = useAuth();
   const [params] = useSearchParams();
   const done = params.get('done') === '1';
@@ -174,8 +176,8 @@ export default function DeleteAccount() {
         <p className="text-sm text-fg-muted">
           Before deleting, withdraw any money left in your wallet. If you have money in a Pie that has not finished, wait until it
           pays out. Can&apos;t sign in? Email{' '}
-          <a href={`mailto:${LEGAL.supportEmail}?subject=${encodeURIComponent('Delete my account')}`} className="font-semibold text-brand-300 hover:underline">
-            {LEGAL.supportEmail}
+          <a href={`mailto:${support.email}?subject=${encodeURIComponent('Delete my account')}`} className="font-semibold text-brand-300 hover:underline">
+            {support.email}
           </a>{' '}
           from the email on your account, or message us on WhatsApp from your account&apos;s phone number, and we will delete it
           for you within 30 days.

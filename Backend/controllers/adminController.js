@@ -218,6 +218,17 @@ exports.getCourseById = async (req, res) => {
 // Book Management Functions
 
 // Create Book
+/** "Free reading" from the admin form: off, first N pages, or the whole book. Ebooks only. */
+function readFreeRead(body, type) {
+    if (body.freeRead === undefined && body.previewPages === undefined) return {};
+    const mode = ['none', 'preview', 'full'].includes(body.freeRead) ? body.freeRead : 'none';
+    const pages = Math.round(Number(body.previewPages));
+    return {
+        freeRead: type === 'hardcopy' ? 'none' : mode,
+        previewPages: Number.isFinite(pages) && pages >= 1 && pages <= 500 ? pages : 10,
+    };
+}
+
 exports.createBook = async (req, res) => {
     try {
         const errors = validationResult(req);
@@ -301,6 +312,7 @@ exports.createBook = async (req, res) => {
                     : undefined,
             deliveryOptions: readDeliveryOptions(req.body.deliveryOptions, null, deliveryFee),
             listingStatus: req.body.listingStatus || 'published',
+            ...readFreeRead(req.body, type || 'ebook'),
             source: 'admin',
         });
 
@@ -363,15 +375,19 @@ exports.updateBook = async (req, res) => {
         if (title) book.title = title;
         if (author) book.author = author;
         if (description) book.description = description;
-        if (price) book.price = parseFloat(price);
+        if (price !== undefined && price !== '' && Number.isFinite(parseFloat(price))) book.price = parseFloat(price);
         if (type) book.type = type;
-        if (fileUrl) book.fileUrl = fileUrl;
+        if (fileUrl && fileUrl !== book.fileUrl) {
+            book.fileUrl = fileUrl;
+            book.pageCount = null; // a new file: count its pages again
+        }
         if (stock !== undefined) book.stock = parseInt(stock);
         if (isbn) book.isbn = isbn;
         if (deliveryFee !== undefined) book.deliveryFee = parseFloat(deliveryFee);
         if (watermarkTemplate) book.watermarkTemplate = watermarkTemplate;
         if (thumbnail) book.thumbnail = thumbnail; // Update with new thumbnail URL
         if (galleryImages !== undefined) book.galleryImages = normalizeStringArray(galleryImages);
+        Object.assign(book, readFreeRead(req.body, book.type));
         if (published) book.published = published;
         if (whatYoullLearn !== undefined) book.whatYoullLearn = normalizeStringArray(whatYoullLearn);
         if (afterReadingOutcomes !== undefined) {
@@ -494,12 +510,15 @@ function readDeliveryOptions(input, current, fallbackFee) {
 }
 
 // Display currency (USD or GHS) and the exchange rate used to show prices
+// Display currency, exchange rate and support contact. PUT changes only the fields sent.
 exports.getDisplaySettings = async (req, res) => {
     try {
-        const settings = await PlatformSetting.findOne().sort({ createdAt: -1 }).lean();
+        const { getPublicSettings } = require('../services/platformSettings');
+        const sms = require('../services/sms');
+        const mailer = require('../services/mailer');
         res.json({
-            defaultCurrency: settings?.defaultCurrency || 'GHS',
-            exchangeRateUsdToGhs: Number(settings?.exchangeRateUsdToGhs) || 15.5,
+            ...(await getPublicSettings()),
+            messaging: { sms: sms.isConfigured(), email: mailer.isConfigured(), senderId: process.env.MOOLRE_SENDER_ID || 'QuickX' },
         });
     } catch (error) {
         res.status(500).json({ message: 'Could not load settings' });
@@ -508,17 +527,24 @@ exports.getDisplaySettings = async (req, res) => {
 
 exports.updateDisplaySettings = async (req, res) => {
     try {
-        const rate = Number(req.body.exchangeRateUsdToGhs);
-        const update = {
-            defaultCurrency: req.body.defaultCurrency === 'USD' ? 'USD' : 'GHS',
-            exchangeRateUsdToGhs: rate > 0 && rate < 1000 ? rate : 15.5,
-        };
-        const current = await PlatformSetting.findOne().sort({ createdAt: -1 });
-        const saved = current
-            ? await PlatformSetting.findByIdAndUpdate(current._id, update, { new: true })
-            : await PlatformSetting.create(update);
-        res.json({ defaultCurrency: saved.defaultCurrency, exchangeRateUsdToGhs: saved.exchangeRateUsdToGhs });
+        const { saveSettings } = require('../services/platformSettings');
+        const { settings, error } = await saveSettings(req.body);
+        if (error) return res.status(400).json({ message: error });
+        res.json(settings);
     } catch (error) {
         res.status(500).json({ message: 'Could not save settings' });
+    }
+};
+
+// Send one test text, and show exactly what Moolre answered.
+exports.sendTestSms = async (req, res) => {
+    const sms = require('../services/sms');
+    const phone = String(req.body.phone || '').trim();
+    if (!sms.toMoolreNumber(phone)) return res.status(400).json({ ok: false, message: 'Enter a Ghana number, like 055 903 7872.' });
+    try {
+        const reply = await sms.sendSms(phone, 'QuickX test message. If you got this, text messages are working.', { ref: `qx_test_${Date.now()}` });
+        res.json({ ok: true, code: reply.code || null, message: reply.code === 'MOCK' ? reply.message : 'Moolre accepted the message. It should arrive within a minute.' });
+    } catch (error) {
+        res.status(200).json({ ok: false, code: error.code || 'SMS_FAILED', message: error.message, moolre: error.details || null });
     }
 };

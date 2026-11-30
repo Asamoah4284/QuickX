@@ -40,6 +40,15 @@ const platformSettingSchema = new mongoose.Schema({
     communityFreeV1: {
         type: Boolean,
         default: false
+    },
+    /** WhatsApp number people message for help, digits only in 233XXXXXXXXX form. Set in Admin → Settings. */
+    supportWhatsapp: {
+        type: String,
+        default: '233559037872'
+    },
+    supportEmail: {
+        type: String,
+        default: 'support@quickxlearn.com'
     }
 }, {
     timestamps: true
