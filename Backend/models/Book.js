@@ -58,6 +58,26 @@ const bookSchema = new mongoose.Schema({
             return true;
         },
     },
+    /**
+     * Reading in the site and app without buying, signed in only, never as a download:
+     * 'none' (default), 'preview' (the first `previewPages` pages) or 'full' (the whole book).
+     */
+    freeRead: {
+        type: String,
+        enum: ['none', 'preview', 'full'],
+        default: 'none',
+    },
+    previewPages: {
+        type: Number,
+        min: 1,
+        max: 500,
+        default: 10,
+    },
+    /** Filled in the first time the PDF is opened in the reader. */
+    pageCount: {
+        type: Number,
+        default: null,
+    },
     stock: {
         type: Number,
         // Required only for hardcopy books

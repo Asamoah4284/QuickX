@@ -218,6 +218,17 @@ exports.getCourseById = async (req, res) => {
 // Book Management Functions
 
 // Create Book
+/** "Free reading" from the admin form: off, first N pages, or the whole book. Ebooks only. */
+function readFreeRead(body, type) {
+    if (body.freeRead === undefined && body.previewPages === undefined) return {};
+    const mode = ['none', 'preview', 'full'].includes(body.freeRead) ? body.freeRead : 'none';
+    const pages = Math.round(Number(body.previewPages));
+    return {
+        freeRead: type === 'hardcopy' ? 'none' : mode,
+        previewPages: Number.isFinite(pages) && pages >= 1 && pages <= 500 ? pages : 10,
+    };
+}
+
 exports.createBook = async (req, res) => {
     try {
         const errors = validationResult(req);
@@ -301,6 +312,7 @@ exports.createBook = async (req, res) => {
                     : undefined,
             deliveryOptions: readDeliveryOptions(req.body.deliveryOptions, null, deliveryFee),
             listingStatus: req.body.listingStatus || 'published',
+            ...readFreeRead(req.body, type || 'ebook'),
             source: 'admin',
         });
 
@@ -363,15 +375,19 @@ exports.updateBook = async (req, res) => {
         if (title) book.title = title;
         if (author) book.author = author;
         if (description) book.description = description;
-        if (price) book.price = parseFloat(price);
+        if (price !== undefined && price !== '' && Number.isFinite(parseFloat(price))) book.price = parseFloat(price);
         if (type) book.type = type;
-        if (fileUrl) book.fileUrl = fileUrl;
+        if (fileUrl && fileUrl !== book.fileUrl) {
+            book.fileUrl = fileUrl;
+            book.pageCount = null; // a new file: count its pages again
+        }
         if (stock !== undefined) book.stock = parseInt(stock);
         if (isbn) book.isbn = isbn;
         if (deliveryFee !== undefined) book.deliveryFee = parseFloat(deliveryFee);
         if (watermarkTemplate) book.watermarkTemplate = watermarkTemplate;
         if (thumbnail) book.thumbnail = thumbnail; // Update with new thumbnail URL
         if (galleryImages !== undefined) book.galleryImages = normalizeStringArray(galleryImages);
+        Object.assign(book, readFreeRead(req.body, book.type));
         if (published) book.published = published;
         if (whatYoullLearn !== undefined) book.whatYoullLearn = normalizeStringArray(whatYoullLearn);
         if (afterReadingOutcomes !== undefined) {

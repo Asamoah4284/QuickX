@@ -537,19 +537,16 @@ function serializePublicOfferGroup(group, booksById) {
                     price: b.price,
                     thumbnail: b.thumbnail,
                     type: b.type,
-                    fileUrl: b.fileUrl,
                 })),
                 planBooks: (opt.planBooks?.length
                     ? opt.planBooks
                     : books.map((b) => ({
                           bookId: b._id,
                           title: b.title,
-                          fileUrl: b.fileUrl,
                       }))
                 ).map((pb) => ({
                     bookId: pb.bookId,
                     title: pb.title,
-                    fileUrl: pb.fileUrl,
                 })),
             };
         })
